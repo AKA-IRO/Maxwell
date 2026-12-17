@@ -1,0 +1,77 @@
+{
+  "name": "duocanvas",
+  "private": true,
+  "version": "0.2.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port 5173 --strictPort",
+    "build": "vite build",
+    "preview": "vite preview --port 4173 --strictPort",
+    "app": "vite build && electron .",
+    "start": "electron .",
+    "dist": "vite build && electron-builder --win nsis"
+  },
+  "devDependencies": {
+    "@mediapipe/tasks-vision": "^1.4.0",
+    "ag-psd": "^34.2.6",
+    "electron": "^45.8.1",
+    "electron-builder": "^26.18.0",
+    "gifenc": "^1.0.3",
+    "jspdf": "^4.2.1",
+    "paper": "^0.17.0",
+    "pdfjs-dist": "^6.5.438",
+    "svg2pdf.js": "^2.9.0",
+    "utif": "^3.1.0",
+    "vite": "^6.4.6"
+  },
+  "main": "electron/main.cjs",
+  "description": "Photoshop＋Illustrator 統合の画像編集アプリ",
+  "author": "AKA-IRO",
+  "build": {
+    "appId": "com.akairo.duocanvas",
+    "productName": "DuoCanvas",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**",
+      "electron/**",
+      "build/icon.png",
+      "package.json"
+    ],
+    "fileAssociations": [
+      {
+        "ext": "duo",
+        "name": "DuoCanvas Document",
+        "description": "DuoCanvas プロジェクト",
+        "icon": "build/icon.ico",
+        "role": "Editor"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "DuoCanvas",
+      "artifactName": "DuoCanvas-Setup-${version}.exe",
+      "installerLanguages": [
+        "ja_JP"
+      ],
+      "language": "1041"
+    }
+  }
+}
