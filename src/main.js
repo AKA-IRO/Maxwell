@@ -1,4 +1,5 @@
-// DuoCanvas — 画面・メニュー・パネル・操作
+// Maxwell — 画面・メニュー・パネル・操作
+import LOGO_SVG from './logo.svg?raw';
 import { app } from './state.js';
 import { Doc, Layer, makeCanvas, cloneCanvas, BLEND_MODES, alphaBounds, hexToRgb } from './doc.js';
 import { TOOL_LIST, selectedShapes, startFreeTransform, rasterTarget, vectorTarget, maskFromPath, combineSelection } from './tools.js';
@@ -411,7 +412,7 @@ async function newDocDialog() {
     { k: 'w', label: '幅 (px)', type: 'number', min: 1, max: 30000, value: 1920 },
     { k: 'h', label: '高さ (px)', type: 'number', min: 1, max: 30000, value: 1080 },
     { k: 'bg', label: '背景', type: 'select', value: 'white', choices: [['white', '白'], ['transparent', '透明'], ['black', '黒'], ['bgcolor', '背景色']] },
-    { k: 'first', label: '最初のレイヤー', type: 'select', value: 'raster', choices: [['raster', 'ラスター（Photoshop 的）'], ['vector', 'ベクター（Illustrator 的）']] },
+    { k: 'first', label: '最初のレイヤー', type: 'select', value: 'raster', choices: [['raster', 'ラスター（写真・ペイント）'], ['vector', 'ベクター（図形・文字）']] },
   ]);
   if (!v) return;
   let w = v.w, h = v.h;
@@ -430,17 +431,17 @@ function newDoc(w, h, bg = 'white', name = '名称未設定', first = 'raster') 
 async function saveDoc(as = false) {
   const doc = app.doc; if (!doc) return;
   commitPending();
-  let fmt = 'duo';
+  let fmt = 'mxw';
   if (as) {
-    const v = await dialog('別名で保存', [{ k: 'fmt', label: '形式', type: 'select', value: 'duo', choices: [['duo', 'DuoCanvas プロジェクト (.duo)：全機能を保持'], ['psd', 'Photoshop (.psd)：レイヤー保持（ベクターは画像化）'], ['svg', 'SVG：ベクター保持'], ['pdf', 'PDF：ベクター保持']] }]);
+    const v = await dialog('別名で保存', [{ k: 'fmt', label: '形式', type: 'select', value: 'mxw', choices: [['mxw', 'Maxwell プロジェクト (.mxw)：全機能を保持'], ['psd', 'PSD (.psd)：レイヤー保持（ベクターは画像化）'], ['svg', 'SVG：ベクター保持'], ['pdf', 'PDF：ベクター保持']] }]);
     if (!v) return; fmt = v.fmt;
   }
   let done = null;
   try {
-    const handle = await saveBlob(async () => { done = busy('保存中…'); await done.frame(); return exportBlob(doc, fmt); }, `${doc.name}.${fmt}`, fmt, !as && fmt === 'duo' ? doc.fileHandle : null);
+    const handle = await saveBlob(async () => { done = busy('保存中…'); await done.frame(); return exportBlob(doc, fmt); }, `${doc.name}.${fmt}`, fmt, !as && fmt === 'mxw' ? doc.fileHandle : null);
     if (handle === false) return; // キャンセル
-    if (handle && fmt === 'duo') { doc.fileHandle = handle; doc.name = handle.name.replace(/\.duo$/, ''); }
-    if (fmt === 'duo') { doc.modified = false; app.clearAutosave?.(doc); }
+    if (handle && fmt === 'mxw') { doc.fileHandle = handle; doc.name = handle.name.replace(/\.(mxw|duo)$/, ''); }
+    if (fmt === 'mxw') { doc.modified = false; app.clearAutosave?.(doc); }
     renderTabs(); toast('保存しました');
   } catch (e) { console.error(e); toast('保存に失敗しました：' + e.message); }
   finally { done?.(); }
@@ -822,7 +823,7 @@ function align(kind) {
 }
 function pathfinder(op) {
   const doc = app.doc, sh = needShapes(2); if (!sh) return;
-  if (sh.some(s => s.type !== 'path')) { toast('文字はパスファインダーに使えません'); return; }
+  if (sh.some(s => s.type !== 'path')) { toast('文字は図形の合成に使えません'); return; }
   const L = doc.active;
   const ordered = L.shapes.filter(s => doc.selShapes.has(s.id));
   let res;
@@ -900,7 +901,7 @@ const MENUS = [
     ]],
   ]],
   ['イメージ', [
-    ['Camera Raw 現像（写真の色・明るさ・HDR 風）…', 'Ctrl+Shift+A', need(() => openDevelop())],
+    ['写真現像（色・明るさ・HDR 風）…', 'Ctrl+Shift+A', need(() => openDevelop())],
     ['自動補正（ワンタッチ）', 'Ctrl+Shift+B', need(() => openDevelop({ autoApply: true }))],
     '-',
     ['色調補正', Object.entries(ADJUSTMENTS).map(([k, d]) => [d.name + (d.fields ? '…' : ''), ADJ_KEYS[k] || '', need(() => runEffect(d))])],
@@ -944,7 +945,7 @@ const MENUS = [
       ['上揃え', '', need(() => align('t'))], ['垂直中央', '', need(() => align('vc'))], ['下揃え', '', need(() => align('b'))],
       '-', ['水平方向に分布', '', need(() => align('dh'))], ['垂直方向に分布', '', need(() => align('dv'))],
     ]],
-    ['パスファインダー', [
+    ['図形の合成', [
       ['合体', '', need(() => pathfinder('unite'))], ['前面オブジェクトで型抜き', '', need(() => pathfinder('subtract'))],
       ['交差', '', need(() => pathfinder('intersect'))], ['中マド', '', need(() => pathfinder('exclude'))],
     ]],
@@ -958,7 +959,7 @@ const MENUS = [
     '-', ['グリッド', "Ctrl+'", () => { app.showGrid = !app.showGrid; app.requestRender(); }],
     ['グリッド間隔…', '', async () => { const v = await dialog('グリッド', [{ k: 's', label: '間隔 (px)', type: 'number', min: 2, max: 1000, value: app.gridSize }]); if (v) { app.gridSize = v.s; app.requestRender(); } }],
   ]],
-  ['ヘルプ', [['キーボードショートカット', 'F1', showShortcuts], ['DuoCanvas について', '', () => dialog('DuoCanvas', [{ k: 'n', type: 'note', label: 'Photoshop 的なラスター編集と Illustrator 的なベクター編集を 1 つにまとめた画像編集アプリ。\n読み込み：PSD / AI(PDF互換) / PDF / SVG / PNG / JPEG / WebP / GIF / BMP / TIFF / ICO / AVIF\n書き出し：PSD / PDF / SVG / PNG / JPEG / WebP / GIF / BMP / TIFF / ICO / .duo' }], { cancel: null })]]],
+  ['ヘルプ', [['キーボードショートカット', 'F1', showShortcuts], ['Maxwell について', '', showAbout]]],
 ];
 const SHORTCUTS = new Map();
 function collectShortcuts(items) {
@@ -971,7 +972,7 @@ function collectShortcuts(items) {
 }
 function buildMenus() {
   const mb = $('#menubar'); mb.innerHTML = '';
-  mb.append(el('div', { class: 'logo' }, 'DuoCanvas'));
+  const logo = el('div', { class: 'logo', title: 'Maxwell について', onclick: () => showAbout() }); logo.innerHTML = LOGO_SVG + '<span>Maxwell</span>'; mb.append(logo);
   const buildList = (items) => {
     const dd = el('div', { class: 'dropdown' });
     for (const it of items) {
@@ -997,6 +998,19 @@ function buildMenus() {
 }
 function closeMenus() { document.querySelectorAll('.menu.open').forEach(m => m.classList.remove('open')); }
 document.addEventListener('click', closeMenus);
+function showAbout() {
+  dialog('Maxwell について', [{ k: 'n', type: 'note', label: [
+    'Maxwell — 写真編集（ピクセル）とデザイン（ベクター）を 1 つにまとめた画像編集アプリ。',
+    '名前は「マクスウェルの悪魔」から。分かれた 2 つの部屋の間の扉に立ち、行き来を選り分ける小さな悪魔のように、2 つの世界をひとつの扉でつなぐ、という意味を込めています。',
+    '',
+    '無料・保証なしの個人制作ツールです。画像はすべてこの端末の中で処理され、外部には送信されません。',
+    '読み込み：PSD / AI（PDF 互換）/ PDF / SVG / PNG / JPEG / WebP / GIF / BMP / TIFF / ICO / AVIF / .mxw',
+    '書き出し：PSD / PDF / SVG / PNG / JPEG / WebP / GIF / BMP / TIFF / ICO / .mxw',
+    'ファイル形式の名称は互換性の説明のためのもので、各社の商標です。本アプリは Adobe Inc. ほか各社とは関係ありません。',
+    '',
+    '使用しているオープンソース：ag-psd（MIT）、PDF.js（Apache-2.0）、jsPDF（MIT）、svg2pdf.js（MIT）、UTIF.js（MIT）、gifenc（MIT）、Paper.js（MIT）、MediaPipe Tasks Vision とそのモデル DeepLab v3・Selfie Multiclass・Interactive Segmenter（Google、Apache-2.0）',
+  ].join('\n') }], { cancel: null });
+}
 function showShortcuts() {
   const rows = [...SHORTCUTS.keys()].map(k => {
     let label = ''; const find = (items) => { for (const it of items) { if (it === '-') continue; if (Array.isArray(it[1])) find(it[1]); else if (it[1] === k) label = it[0]; } };
@@ -1274,7 +1288,7 @@ import('./autosave.js').then(m => { app.clearAutosave = m.clear; m.startAutosave
 }
 
 // ---- オフラインで使えるアプリ（PWA）として登録（ブラウザ版のみ）----
-if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost') && !window.duo && !import.meta.env.DEV) {
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost') && !window.maxwell && !import.meta.env.DEV) {
   navigator.serviceWorker.register('./sw.js').catch((e) => console.warn('Service Worker の登録に失敗', e));
 }
 app.doc.modified = false;
@@ -1282,7 +1296,7 @@ renderTabs();
 app.addDoc = addDoc; app.switchDoc = switchDoc;
 window.__app = app; // デバッグ用
 // デスクトップ版：関連付けファイルのダブルクリックで開く
-window.duo?.onOpenFile(({ name, data }) => openFile(new File([data], name)));
+window.maxwell?.onOpenFile(({ name, data }) => openFile(new File([data], name)));
 // インストールした PWA：ファイルの関連付けから開く
 if ('launchQueue' in window) window.launchQueue.setConsumer(async (p) => { for (const h of p.files || []) openFile(await h.getFile()); });
 void maskFromPath;

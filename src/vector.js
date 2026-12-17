@@ -331,7 +331,7 @@ export function booleanOp(shapes, op) {
     if (op === 'subtract') acc = acc.subtract(b, { insert: false });
     else acc = acc[op](b, { insert: false });
   }
-  // 前面を背面から引く(Illustrator「前面オブジェクトで型抜き」)：先頭(背面)から後続を引く
+  // 前面を背面から引く（前面の図形で型抜き）：先頭(背面)から後続を引く
   return fromPaper(acc, shapes[0]);
 }
 

@@ -1,7 +1,7 @@
-// 関連付けたファイル（.duo など）をダブルクリックで開いたとき、ページへ渡す
+// 関連付けたファイル（.mxw など）をダブルクリックで開いたとき、ページへ渡す
 const { contextBridge, ipcRenderer } = require('electron');
 
-contextBridge.exposeInMainWorld('duo', {
+contextBridge.exposeInMainWorld('maxwell', {
   onOpenFile(cb) {
     ipcRenderer.on('open-file', (_e, f) => cb(f));
     ipcRenderer.send('renderer-ready');

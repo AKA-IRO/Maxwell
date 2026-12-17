@@ -1,6 +1,7 @@
-// DuoCanvas オフライン用 Service Worker
-// 一度開けば、通信なしでも起動・AI 選択まで使えるように、アプリ一式を端末に保存する
-const CACHE = 'duocanvas-v1';
+// Maxwell オフライン用 Service Worker
+// 一度開けば通信なしでも起動できるよう、画面とプログラムを端末に保存する。
+// AI モデル（数十 MB）は、AI 機能を初めて使ったときだけ取りに行き、以後はここに保存されてオフラインでも使える。
+const CACHE = 'maxwell-v1';
 const BIG = /\.(tflite|task|wasm)$/;
 
 self.addEventListener('install', (e) => {
@@ -12,8 +13,6 @@ self.addEventListener('install', (e) => {
     await c.addAll(['./', ...files.filter(f => !BIG.test(f)).map(f => './' + f)]);
     await c.put('./__version', new Response(String(version)));
     self.skipWaiting();
-    // 大きいモデルは裏で保存（失敗しても使うときに取りに行く）
-    Promise.all(files.filter(f => BIG.test(f)).map(f => c.add('./' + f).catch(() => {})));
   })());
 });
 self.addEventListener('activate', (e) => {

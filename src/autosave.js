@@ -4,7 +4,7 @@ import { app } from './state.js';
 import { encodeDuo, openFileAsDoc } from './io.js';
 import { dialog, toast } from './ui.js';
 
-const DB = 'duocanvas', STORE = 'autosave', INTERVAL = 45000;
+const DB = 'maxwell', STORE = 'autosave', INTERVAL = 45000;
 let dbp = null;
 function db() {
   return dbp ??= new Promise((res, rej) => {
@@ -50,7 +50,7 @@ export async function startAutosave() {
       const s = saved[i];
       if (v && v['d' + i]) {
         try {
-          const doc = await openFileAsDoc(new File([s.blob], s.name + '.duo'));
+          const doc = await openFileAsDoc(new File([s.blob], s.name + '.mxw'));
           doc.name = s.name; app.addDoc(doc); doc.modified = true; doc._autoVer = doc.ver;
           // 復元した分は保存されるまで残しておく（キーは新しい id で保存し直す）
           await clear({ id: s.id.slice(3) }); await saveNow(doc);

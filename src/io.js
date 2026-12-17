@@ -12,7 +12,7 @@ import { dialog } from './ui.js';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
 
-export const OPEN_ACCEPT = '.duo,.psd,.psb,.svg,.ai,.pdf,.png,.jpg,.jpeg,.jfif,.webp,.gif,.bmp,.ico,.avif,.tif,.tiff,image/*';
+export const OPEN_ACCEPT = '.mxw,.duo,.psd,.psb,.svg,.ai,.pdf,.png,.jpg,.jpeg,.jfif,.webp,.gif,.bmp,.ico,.avif,.tif,.tiff,image/*';
 export const extOf = (name) => (name.match(/\.([^.]+)$/)?.[1] || '').toLowerCase();
 const baseName = (name) => name.replace(/\.[^.]+$/, '');
 
@@ -20,7 +20,7 @@ const baseName = (name) => name.replace(/\.[^.]+$/, '');
 // ファイルを解析して {w, h, layers:[{type, name, canvas|shapes, ...}]} を返す
 async function parseFile(file) {
   const ext = extOf(file.name);
-  if (ext === 'duo') return readDuo(file);
+  if (ext === 'mxw' || ext === 'duo') return readDuo(file); // .duo は旧名（DuoCanvas）時代の保存ファイル
   if (ext === 'psd' || ext === 'psb') return parsePSD(await file.arrayBuffer());
   if (ext === 'svg') {
     const txt = await file.text();
@@ -72,7 +72,7 @@ async function parseSVGLayers(txt, name, size) {
     const blend = (gEl.getAttribute('style') || '').match(/mix-blend-mode:\s*([a-z-]+)/)?.[1];
     return { opacity: gEl.hasAttribute('opacity') ? +gEl.getAttribute('opacity') : 1, blend: blend && BLEND_MODES.some(b => b[0] === blend) ? blend : 'source-over' };
   };
-  if (groups.length) { // DuoCanvas が書き出した SVG
+  if (groups.length) { // このアプリが書き出した SVG
     for (const gEl of groups) {
       const imgs = [...gEl.querySelectorAll('image')], lname = gEl.getAttribute('data-name'), ex = common(gEl);
       if (imgs.length) await rasterOf(imgs, lname, ex);
@@ -153,7 +153,7 @@ async function parsePDF(buf, name) {
   return single(name, c);
 }
 
-// .duo：v2 はバイナリ（"DUO2" + JSON + PNG 群）、v1 は JSON（PNG を dataURL で内包）
+// .mxw（旧 .duo）：v2 はバイナリ（"DUO2" + JSON + PNG 群）、v1 は JSON（PNG を dataURL で内包）
 async function readDuo(file) {
   const head = new Uint8Array(await file.slice(0, 8).arrayBuffer());
   if (head[0] === 0x44 && head[1] === 0x55 && head[2] === 0x4F && head[3] === 0x32) {
@@ -177,9 +177,9 @@ export async function encodeDuo(doc) {
     shapes: L.shapes || undefined, frame: L.frame || undefined,
     png: place(recs[i].png), mask: place(recs[i].mask), dev: L.dev ? { params: L.dev.params, src: place(recs[i].dev) } : undefined,
   }));
-  const json = new TextEncoder().encode(JSON.stringify({ format: 'duocanvas', version: 2, name: doc.name, w: doc.w, h: doc.h, bookId: doc.bookId, page: doc.page, layers }));
+  const json = new TextEncoder().encode(JSON.stringify({ format: 'maxwell', version: 2, name: doc.name, w: doc.w, h: doc.h, bookId: doc.bookId, page: doc.page, layers }));
   const head = new Uint8Array(8); head.set([0x44, 0x55, 0x4F, 0x32]); new DataView(head.buffer).setUint32(4, json.length, true);
-  return new Blob([head, json, ...blobs], { type: 'application/x-duocanvas' });
+  return new Blob([head, json, ...blobs], { type: 'application/x-maxwell' });
 }
 async function docFromProject(p, img) {
   const doc = new Doc(p.w, p.h, p.name || '名称未設定');
@@ -391,7 +391,7 @@ function encodePSD(doc) {
 }
 export function projectJSON(doc) {
   return JSON.stringify({
-    format: 'duocanvas', version: 1, name: doc.name, w: doc.w, h: doc.h,
+    format: 'maxwell', version: 1, name: doc.name, w: doc.w, h: doc.h,
     layers: doc.layers.map(L => ({
       type: L.type, name: L.name, visible: L.visible, opacity: L.opacity, blend: L.blend, locked: L.locked, maskEnabled: L.maskEnabled,
       png: L.canvas ? L.canvas.toDataURL('image/png') : undefined,
@@ -403,7 +403,7 @@ export function projectJSON(doc) {
 
 export const EXPORT_FORMATS = [
   ['png', 'PNG'], ['jpg', 'JPEG'], ['webp', 'WebP'], ['gif', 'GIF'], ['bmp', 'BMP'], ['tif', 'TIFF'], ['ico', 'ICO（アイコン）'],
-  ['svg', 'SVG（ベクター）'], ['pdf', 'PDF（ベクター）'], ['psd', 'PSD（Photoshop・レイヤー保持）'], ['duo', 'DuoCanvas プロジェクト'],
+  ['svg', 'SVG（ベクター）'], ['pdf', 'PDF（ベクター）'], ['psd', 'PSD（レイヤー保持）'], ['mxw', 'Maxwell プロジェクト'],
 ];
 export async function exportBlob(doc, fmt, o = {}) {
   const scale = o.scale || 1;
@@ -423,11 +423,11 @@ export async function exportBlob(doc, fmt, o = {}) {
     case 'svg': return new Blob([buildSVG(doc)], { type: 'image/svg+xml' });
     case 'pdf': return encodePDF(o.book || [doc]);
     case 'psd': return encodePSD(doc);
-    case 'duo': return encodeDuo(doc);
+    case 'mxw': return encodeDuo(doc);
   }
   throw new Error('未対応の形式: ' + fmt);
 }
-const MIME = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', bmp: 'image/bmp', tif: 'image/tiff', ico: 'image/x-icon', svg: 'image/svg+xml', pdf: 'application/pdf', psd: 'image/vnd.adobe.photoshop', duo: 'application/json' };
+const MIME = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', bmp: 'image/bmp', tif: 'image/tiff', ico: 'image/x-icon', svg: 'image/svg+xml', pdf: 'application/pdf', psd: 'image/vnd.adobe.photoshop', mxw: 'application/x-maxwell' };
 
 // File System Access API があれば保存ダイアログ、無ければダウンロード
 // b は Blob か「Blob を返す関数」。保存先を先に決めてから（ユーザー操作の直後に）中身を作る

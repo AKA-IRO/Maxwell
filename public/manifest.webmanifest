@@ -1,13 +1,53 @@
 {
-  "name": "DuoCanvas",
-  "short_name": "DuoCanvas",
-  "description": "写真編集（Photoshop 的）とベクター（Illustrator 的）を一つに。オフラインでも使えます。",
+  "name": "Maxwell",
+  "short_name": "Maxwell",
+  "description": "写真編集とデザイン（ベクター）を 1 つに。インストール不要・オフラインでも使えます。",
   "lang": "ja",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#1e1e1e",
+  "background_color": "#15171c",
   "theme_color": "#1e1e1e",
-  "icons": [{ "src": "icon.png", "sizes": "256x256", "type": "image/png", "purpose": "any" }],
-  "file_handlers": [{ "action": "./", "accept": { "application/x-duocanvas": [".duo"], "image/*": [".png", ".jpg", ".jpeg", ".webp", ".gif", ".psd", ".svg", ".tif", ".tiff"] } }]
+  "icons": [
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ],
+  "file_handlers": [
+    {
+      "action": "./",
+      "accept": {
+        "application/x-maxwell": [
+          ".mxw",
+          ".duo"
+        ],
+        "image/*": [
+          ".png",
+          ".jpg",
+          ".jpeg",
+          ".webp",
+          ".gif",
+          ".psd",
+          ".svg",
+          ".tif",
+          ".tiff"
+        ]
+      }
+    }
+  ]
 }

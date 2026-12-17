@@ -39,7 +39,7 @@ export class Layer {
     this.mask = opts.mask || null;
     this.maskEnabled = opts.maskEnabled ?? true;
     this.editMask = false;
-    this.dev = opts.dev || null;     // 現像（Camera Raw）の元画像とパラメータ。描き込むと確定される
+    this.dev = opts.dev || null;     // 写真現像の元画像とパラメータ。描き込むと確定される
     this.frame = opts.frame || null; // 画像フレーム {x,y,w,h,shape,r}
     this._shared = false;
     this._maskShared = false;

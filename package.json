@@ -1,7 +1,7 @@
 {
-  "name": "duocanvas",
+  "name": "maxwell",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "module",
   "scripts": {
     "dev": "vite --port 5173 --strictPort",
@@ -25,11 +25,11 @@
     "vite": "^6.4.6"
   },
   "main": "electron/main.cjs",
-  "description": "Photoshop＋Illustrator 統合の画像編集アプリ",
+  "description": "写真編集とデザイン（ベクター）を 1 つにした画像編集アプリ",
   "author": "AKA-IRO",
   "build": {
-    "appId": "com.akairo.duocanvas",
-    "productName": "DuoCanvas",
+    "appId": "com.akairo.maxwell",
+    "productName": "Maxwell",
     "directories": {
       "output": "release",
       "buildResources": "build"
@@ -42,9 +42,16 @@
     ],
     "fileAssociations": [
       {
+        "ext": "mxw",
+        "name": "Maxwell Document",
+        "description": "Maxwell プロジェクト",
+        "icon": "build/icon.ico",
+        "role": "Editor"
+      },
+      {
         "ext": "duo",
-        "name": "DuoCanvas Document",
-        "description": "DuoCanvas プロジェクト",
+        "name": "Maxwell Document (旧形式)",
+        "description": "Maxwell プロジェクト（旧 .duo）",
         "icon": "build/icon.ico",
         "role": "Editor"
       }
@@ -66,8 +73,8 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "DuoCanvas",
-      "artifactName": "DuoCanvas-Setup-${version}.exe",
+      "shortcutName": "Maxwell",
+      "artifactName": "Maxwell-Setup-${version}.exe",
       "installerLanguages": [
         "ja_JP"
       ],

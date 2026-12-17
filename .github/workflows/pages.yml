@@ -1,5 +1,5 @@
 # GitHub Pages で無料公開する設定（リポジトリの Settings > Pages で「GitHub Actions」を選ぶ）
-name: Deploy DuoCanvas to GitHub Pages
+name: Deploy Maxwell to GitHub Pages
 on:
   push:
     branches: [main]

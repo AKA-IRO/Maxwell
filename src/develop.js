@@ -1,4 +1,4 @@
-// Camera Raw 風の写真現像（WebGL2 で GPU 処理。巨大画像はタイル分割で書き出す）
+// 写真現像（RAW 現像ソフト風の色・明るさ調整）（WebGL2 で GPU 処理。巨大画像はタイル分割で書き出す）
 import { app } from './state.js';
 import { makeCanvas, cloneCanvas, pool } from './doc.js';
 import { el, toast, busy, curveEditor, curveLUT } from './ui.js';
@@ -334,7 +334,7 @@ export function openDevelop({ autoApply = false } = {}) {
   const hue = 'linear-gradient(90deg,#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00)';
   const hslTab = (key, title) => section(title, HSL_NAMES.map((nm, i) => slider(nm, key, -100, 100, 1, i, `linear-gradient(90deg,#555,${HSL_COLORS[i]})`)), false);
   panel.append(
-    el('div', { class: 'dhead' }, el('b', {}, 'Camera Raw 現像'), el('span', { class: 'dsize' }, `${source.width}×${source.height}${sel ? '（選択範囲内）' : ''}`)),
+    el('div', { class: 'dhead' }, el('b', {}, '写真現像'), el('span', { class: 'dsize' }, `${source.width}×${source.height}${sel ? '（選択範囲内）' : ''}`)),
     hist,
     el('div', { class: 'dtools' },
       el('button', { class: 'primary', onclick: () => { Object.assign(params, autoParams(source)); syncAll(); schedule(); } }, '自動'),
@@ -395,11 +395,11 @@ export function openDevelop({ autoApply = false } = {}) {
           if (asNew) {
             const N = doc.newRaster(L.name + '（現像）');
             N.canvas.getContext('2d').drawImage(res, 0, 0);
-            app.push('Camera Raw 現像');
+            app.push('写真現像');
           } else {
             const g = L.ctx(); g.save(); g.globalCompositeOperation = 'copy'; g.drawImage(res, 0, 0); g.restore();
             L.dev = { src: source === L.canvas ? cloneCanvas(source) : source, params: structuredClone(params) };
-            doc.markDirty(); app.push(autoApply ? '自動補正' : 'Camera Raw 現像');
+            doc.markDirty(); app.push(autoApply ? '自動補正' : '写真現像');
           }
         } catch (e) { console.error(e); toast('現像に失敗しました：' + e.message); }
         finally { done(); app.refresh(); app.requestRender(); }
