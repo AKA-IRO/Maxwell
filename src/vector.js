@@ -1,5 +1,6 @@
 // ベクター図形：データ構造・描画・当たり判定・変形・SVG・paper.js 連携
 import paper from 'paper/dist/paper-core.js';
+import { cssFamily, familyOf, isBundled, isRegistered, registerFamily } from './fonts.js';
 
 let _sid = 1;
 export const shapeId = () => 's' + (_sid++) + '_' + Math.random().toString(36).slice(2, 6);
@@ -85,7 +86,22 @@ function seg(p, a, b) {
 }
 
 export function fontString(s, scale = 1) {
-  return `${s.italic ? 'italic ' : ''}${s.weight} ${s.size * scale}px ${s.font}`;
+  return `${s.italic ? 'italic ' : ''}${s.weight} ${s.size * scale}px ${cssFamily(s.font)}`;
+}
+// 同梱フォントがまだ読み込まれていなければ読み込み、終わったら描き直してもらう
+let onFontLoad = null;
+export function setFontLoadHook(fn) { onFontLoad = fn; }
+const _fontPending = new Set();
+function needFont(s) {
+  if (typeof document === 'undefined' || !document.fonts) return;
+  const fam = familyOf(s.font);
+  if (!isBundled(fam)) return;
+  const spec = fontString({ ...s, size: 32 }), text = String(s.text || 'A').slice(0, 2000);
+  if (isRegistered(fam)) { let ok = true; try { ok = document.fonts.check(spec, text); } catch { /* 判定できない */ } if (ok) return; }
+  const key = spec + '|' + text;
+  if (_fontPending.has(key)) return;
+  _fontPending.add(key);
+  registerFamily(fam).then(() => document.fonts.load(spec, text)).catch(() => {}).then(() => { _tm.clear(); onFontLoad?.(); });
 }
 const _mc = document.createElement('canvas').getContext('2d');
 // 行頭に来てはいけない文字・行末に来てはいけない文字（禁則）
@@ -113,6 +129,7 @@ const _tm = new Map();
 export function textMetrics(s) {
   const key = `${fontString(s)}|${s.ls || 0}|${s.boxW || 0}|${s.lh}|${s.text}`;
   const hit = _tm.get(key); if (hit) return hit;
+  needFont(s);
   _mc.font = fontString(s);
   _mc.letterSpacing = (s.ls || 0) * s.size + 'px';
   let lines = String(s.text).split('\n');

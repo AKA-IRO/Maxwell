@@ -4,6 +4,7 @@ import { app } from './state.js';
 import { Doc, Layer, makeCanvas } from './doc.js';
 import { rectShape, ellipseShape, starShape, polygonShape, pathShape, textShape, lineShape, textMetrics } from './vector.js';
 import { el, toast, busy } from './ui.js';
+import { loadFont } from './fonts.js';
 
 // ================= 要望の読み取り =================
 const WD = ['日', '月', '火', '水', '木', '金', '土'];
@@ -109,12 +110,13 @@ function suggestCopy(info, seed) {
 }
 
 // ================= 配色・書体 =================
+// 先頭は同梱の無料フォント（どの端末でも同じ見た目になる）。読めないときは後ろの端末フォントで描く
 const F = {
-  gothic: '"Yu Gothic UI","Yu Gothic","YuGothic","Hiragino Kaku Gothic ProN","Hiragino Sans","Meiryo",sans-serif',
-  mincho: '"Yu Mincho","YuMincho","Hiragino Mincho ProN","BIZ UDPMincho","MS PMincho",serif',
-  round: '"UD Digi Kyokasho NK-B","Hiragino Maru Gothic ProN","BIZ UDPGothic","Yu Gothic",sans-serif',
-  latin: '"Segoe UI","Helvetica Neue",Arial,sans-serif',
-  serif: 'Georgia,"Times New Roman","Yu Mincho",serif',
+  gothic: '"Zen Kaku Gothic New","Yu Gothic UI","Yu Gothic","YuGothic","Hiragino Kaku Gothic ProN","Hiragino Sans","Meiryo",sans-serif',
+  mincho: '"Shippori Mincho","Yu Mincho","YuMincho","Hiragino Mincho ProN","BIZ UDPMincho","MS PMincho",serif',
+  round: '"Zen Maru Gothic","UD Digi Kyokasho NK-B","Hiragino Maru Gothic ProN","BIZ UDPGothic","Yu Gothic",sans-serif',
+  latin: '"Jost","Segoe UI","Helvetica Neue",Arial,sans-serif',
+  serif: '"Playfair Display",Georgia,"Times New Roman","Yu Mincho",serif',
 };
 const TYPE = {
   pop: { head: F.gothic, hw: 'bold', body: F.gothic, num: F.latin, nw: '900' },
@@ -755,8 +757,22 @@ function showGallery(info, o, photo) {
   showGalleryItems('デザイン案を選んでください', make(), photo, () => { seed += 6; return make(); });
 }
 
+// 組版の前に使う書体を読み込んでおく（文字幅が変わるので、読み込み前に組むと位置がずれる）
+const LATIN = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,:-/()&!? ';
+export async function preloadDesignFonts(items) {
+  const jobs = new Map();
+  for (const it of [].concat(items)) {
+    const t = TYPE[it.v?.mood] || TYPE.pop, txt = JSON.stringify(it.info || '') + LATIN + Object.values(WD_EN).join('') + 'ステップ注意';
+    for (const [f, w] of [[t.head, t.hw], [t.head, 'bold'], [t.head, 'normal'], [t.body, 'normal'], [t.body, 'bold'], [t.num, t.nw], [t.num, 'bold'], [t.num, 'normal']]) {
+      const k = f + '|' + w; jobs.set(k, (jobs.get(k) || { f, w, txt: '' })); jobs.get(k).txt += txt;
+    }
+  }
+  const all = [...jobs.values()].map(j => loadFont(j.f, j.w, [...new Set(j.txt)].join('')));
+  await Promise.race([Promise.all(all), new Promise(r => setTimeout(r, 8000))]); // 回線が遅くても 8 秒で先へ
+}
 function render(items, photo, grid, pick) {
   grid.replaceChildren();
+  const ready = preloadDesignFonts(items);
   for (const it of items) {
     const [W, H] = it.size || SIZES[it.kind] || SIZES.a4;
     const tW = 230, k = tW / W, tH = Math.round(H * k);
@@ -767,7 +783,7 @@ function render(items, photo, grid, pick) {
     card.onclick = () => pick(it);
     grid.append(card);
     // サムネイルは小さいサイズで組んで描く（同じ比率なので見た目は本番と同じ）
-    setTimeout(() => {
+    ready.then(() => {
       try {
         const info = fillCopy(it.info, it.v.seed, it.v.mood);
         const pages = buildVariant(info, it.v, tW * 2, tH * 2);
@@ -775,7 +791,7 @@ function render(items, photo, grid, pick) {
         cv.getContext('2d').drawImage(d.composite(makeCanvas(d.w, d.h)), 0, 0);
         if (pages.length > 1) card.querySelector('.dlabel').textContent += `（${pages.length} ページ）`;
       } catch (e) { console.error(e); }
-    }, 0);
+    });
   }
 }
 function showGalleryItems(title, items, photo, more) {
@@ -789,11 +805,15 @@ function showGalleryItems(title, items, photo, more) {
     const done = busy('デザインを組み立てています…');
     await done.frame();
     try {
+      await preloadDesignFonts(it);
       const [W, H] = it.size || SIZES[it.kind] || SIZES.a4;
       const info = fillCopy(it.info, it.v.seed, it.v.mood);
       const pages = buildVariant(info, it.v, W, H);
       const bookId = pages.length > 1 ? 'book' + Date.now() : null;
       const docs = pages.map((c, i) => { const d = toDoc(c, pages.length > 1 ? `${info.title} p${i + 1}` : info.title, photo); d.bookId = bookId; d.page = i; return d; });
+      // 印刷物の寸法は 300ppi 基準（A4 = 2480px = 210mm）、SNS 用（1080px 幅）は 72ppi
+      const print = W !== 1080;
+      for (const d of docs) d.ppi = print ? 300 : 72;
       for (const d of docs.reverse()) app.addDoc(d);
       if (docs.length > 1) app.switchDoc(docs[docs.length - 1]);
       toast(pages.length > 1 ? `${pages.length} ページの説明書を作りました（書き出しで PDF にまとめられます）` : '作成しました。文字はテキストツール (T) でクリックして書き換えられます');

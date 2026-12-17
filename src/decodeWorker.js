@@ -26,7 +26,7 @@ self.onmessage = (e) => {
       };
       walk(psd.children, false, '');
       const flat = !layers.length ? img(psd.imageData) : null;
-      out(id, { width: psd.width, height: psd.height, layers, flat }, transfer);
+      out(id, { width: psd.width, height: psd.height, layers, flat, ppi: psd.imageResources?.resolutionInfo?.horizontalResolution }, transfer);
     } else if (kind === 'tiff') {
       const ifds = UTIF.decode(buf);
       UTIF.decodeImage(buf, ifds[0]);

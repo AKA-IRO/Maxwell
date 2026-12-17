@@ -25,7 +25,8 @@ self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
   // ページ本体は「ネット優先・だめならキャッシュ」、それ以外は「キャッシュ優先」
-  if (req.mode === 'navigate') {
+  if (req.mode === 'navigate' || /\/fonts\/manifest\.json$/.test(new URL(req.url).pathname)) {
+    if (req.mode !== 'navigate') { e.respondWith(fetch(req).then(r => { const cp = r.clone(); caches.open(CACHE).then(c => c.put(req, cp)); return r; }).catch(() => caches.match(req))); return; }
     e.respondWith(fetch(req).then(r => { const cp = r.clone(); caches.open(CACHE).then(c => c.put('./', cp)); return r; }).catch(() => caches.match('./')));
     return;
   }

@@ -8,6 +8,7 @@ import UTIF from 'utif'; // 書き出し用
 import { GIFEncoder, quantize, applyPalette } from 'gifenc';
 import { Doc, Layer, makeCanvas, alphaBounds, BLEND_MODES, bumpId } from './doc.js';
 import { shapeToSVG, importSVGString, shapeBounds, drawShape } from './vector.js';
+import { loadDocFonts, familyOf } from './fonts.js';
 import { dialog } from './ui.js';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
@@ -135,7 +136,7 @@ async function parsePSD(buf) {
     layers.push({ type: 'raster', name: l.name, canvas: c, opacity: l.opacity, blend: psdBlend(l.blendMode), visible: !l.hidden, mask });
   }
   if (!layers.length && psd.flat) layers.push({ type: 'raster', name: '背景', canvas: imageToCanvas(psd.flat) });
-  return { w: W, h: H, layers };
+  return { w: W, h: H, layers, ppi: psd.ppi };
 }
 async function parsePDF(buf, name) {
   const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
@@ -177,13 +178,14 @@ export async function encodeDuo(doc) {
     shapes: L.shapes || undefined, frame: L.frame || undefined,
     png: place(recs[i].png), mask: place(recs[i].mask), dev: L.dev ? { params: L.dev.params, src: place(recs[i].dev) } : undefined,
   }));
-  const json = new TextEncoder().encode(JSON.stringify({ format: 'maxwell', version: 2, name: doc.name, w: doc.w, h: doc.h, bookId: doc.bookId, page: doc.page, layers }));
+  const json = new TextEncoder().encode(JSON.stringify({ format: 'maxwell', version: 2, name: doc.name, w: doc.w, h: doc.h, ppi: doc.ppi, guides: doc.guides, trim: doc.trim, bookId: doc.bookId, page: doc.page, layers }));
   const head = new Uint8Array(8); head.set([0x44, 0x55, 0x4F, 0x32]); new DataView(head.buffer).setUint32(4, json.length, true);
   return new Blob([head, json, ...blobs], { type: 'application/x-maxwell' });
 }
 async function docFromProject(p, img) {
   const doc = new Doc(p.w, p.h, p.name || '名称未設定');
   doc.bookId = p.bookId || null; doc.page = p.page || 0;
+  doc.ppi = p.ppi || 72; doc.guides = Array.isArray(p.guides) ? p.guides : []; doc.trim = p.trim || null;
   const toC = async (rec) => { const im = await img(rec); return im ? imgToCanvas(im, p.w, p.h) : null; };
   doc.layers = await Promise.all(p.layers.map(async (o) => {
     const L = new Layer(doc, o.type, { name: o.name, visible: o.visible, opacity: o.opacity, blend: o.blend, locked: o.locked, shapes: o.shapes, maskEnabled: o.maskEnabled, frame: o.frame });
@@ -217,6 +219,7 @@ export async function openFileAsDoc(file) {
   if (r.project) { const d = await docFromProject(r.project, r.img); d.name = baseName(file.name); return d; }
   limitSize(r);
   const doc = new Doc(r.w, r.h, baseName(file.name));
+  doc.ppi = Math.round(r.ppi || await readPPI(file) || 72);
   doc.layers = layersFromParsed(doc, r);
   doc.activeId = doc.layers[doc.layers.length - 1]?.id;
   return doc;
@@ -263,6 +266,46 @@ function layerFinal(doc, L) {
 function crop(c, b) { const o = makeCanvas(b.w, b.h); o.getContext('2d').drawImage(c, -b.x, -b.y); return o; }
 const blob = (c, type, q) => new Promise(r => c.toBlob(r, type, q));
 
+// ---------- 解像度（ppi）を画像ファイルに書き込む・読み取る ----------
+const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+const crc32 = (u8) => { let c = 0xffffffff; for (const b of u8) c = CRC[(c ^ b) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+async function withPPI(b, kind, ppi) {
+  if (!b || !ppi) return b;
+  const u = new Uint8Array(await b.arrayBuffer());
+  if (kind === 'png') {
+    // IHDR の直後に pHYs（1 メートルあたりのピクセル数）を入れる
+    const ppm = Math.round(ppi / 0.0254), ch = new Uint8Array(21), dv = new DataView(ch.buffer);
+    dv.setUint32(0, 9); ch.set([0x70, 0x48, 0x59, 0x73], 4); dv.setUint32(8, ppm); dv.setUint32(12, ppm); ch[16] = 1;
+    dv.setUint32(17, crc32(ch.subarray(4, 17)));
+    const at = 8 + 25; // 署名 8 + IHDR 25
+    return new Blob([u.subarray(0, at), ch, u.subarray(at)], { type: b.type });
+  }
+  if (kind === 'jpg' && u[2] === 0xff && u[3] === 0xe0 && String.fromCharCode(...u.subarray(6, 10)) === 'JFIF' && ppi < 65536) {
+    // JFIF の密度欄（単位：インチ）を書き換える
+    const p = Math.round(ppi); u[13] = 1; u[14] = p >> 8; u[15] = p & 255; u[16] = p >> 8; u[17] = p & 255;
+    return new Blob([u], { type: b.type });
+  }
+  return b;
+}
+async function readPPI(file) {
+  try {
+    const u = new Uint8Array(await file.slice(0, 65536).arrayBuffer());
+    if (u[0] === 0x89 && u[1] === 0x50) {
+      for (let i = 8; i + 12 < u.length;) {
+        const dv = new DataView(u.buffer, i), len = dv.getUint32(0), type = String.fromCharCode(...u.subarray(i + 4, i + 8));
+        if (type === 'pHYs') { const x = dv.getUint32(8); return u[i + 16] === 1 ? x * 0.0254 : null; }
+        if (type === 'IDAT') return null;
+        i += 12 + len;
+      }
+    }
+    if (u[0] === 0xff && u[1] === 0xd8 && u[3] === 0xe0 && String.fromCharCode(...u.subarray(6, 10)) === 'JFIF') {
+      const x = (u[14] << 8) | u[15];
+      return u[13] === 1 ? x : u[13] === 2 ? x * 2.54 : null;
+    }
+  } catch { /* 読めなければ既定 */ }
+  return null;
+}
+
 // PDF では和文フォントを埋め込めないため、非ラテン文字の文字は高解像度画像にする。
 // 下にある絵と一緒に JPEG にできる所は JPEG（PDF 化が速く、ファイルも小さい）、できない所は透過 PNG。
 const textScale = (docW) => Math.max(1.5, Math.min(4, 4000 / (docW || 1000)));
@@ -286,6 +329,8 @@ function textAsImage(s, docW, under) {
   return `<image x="${x0}" y="${y0}" width="${w}" height="${h}" xlink:href="${jpeg ? c.toDataURL('image/jpeg', 0.95) : c.toDataURL('image/png')}"/>`;
 }
 const isOpaque = (c) => { const d = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height).data; for (let i = 3; i < d.length; i += 64) if (d[i] < 255) return false; return true; };
+// PDF に標準で入っている欧文フォント（それ以外の同梱フォントは文字を画像にして形を保つ）
+const PDF_FONTS = /^(sans-serif|serif|monospace|Arial|Helvetica|Times New Roman|Times|Courier New|Courier)$/i;
 export function buildSVG(doc, { rasterText = false } = {}) {
   const out = [`<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${doc.w}" height="${doc.h}" viewBox="0 0 ${doc.w} ${doc.h}">`];
   // PDF 用：ここまでに描いた絵（文字の下地）を順に積み上げる
@@ -299,7 +344,7 @@ export function buildSVG(doc, { rasterText = false } = {}) {
     if (L.type === 'vector' && !(L.mask && L.maskEnabled)) {
       const parts = [];
       for (const sh of L.shapes) {
-        if (rasterText && sh.type === 'text' && /[^\x00-\xff]/.test(sh.text)) parts.push(textAsImage(sh, doc.w, plain ? acc : null));
+        if (rasterText && sh.type === 'text' && (/[^\x00-\xff]/.test(sh.text) || !PDF_FONTS.test(familyOf(sh.font)))) parts.push(textAsImage(sh, doc.w, plain ? acc : null));
         else parts.push(shapeToSVG(sh));
         if (acc && plain) drawShape(ag, sh);
       }
@@ -364,7 +409,8 @@ function encodeTIFF(c) {
 }
 // docs が複数なら複数ページ PDF。dpi はドキュメントの px → pt 換算（既定 96dpi 相当、印刷用 A4 2480px は 300dpi として扱う）
 async function encodePDF(docs) {
-  const ptPer = (d) => (d.w >= 2000 || d.h >= 2000 ? 72 / 300 : 0.75);
+  // 解像度が設定されていればそれで実寸に（72 のままの古いデータは大きさから推測）
+  const ptPer = (d) => (d.ppi && d.ppi !== 72 ? 72 / d.ppi : d.w >= 2000 || d.h >= 2000 ? 72 / 300 : 0.75);
   let pdf = null;
   for (const d of docs) {
     const k = ptPer(d), W = d.w * k, H = d.h * k;
@@ -386,7 +432,9 @@ function encodePSD(doc) {
     if (b) { o.canvas = crop(c, b); o.left = b.x; o.top = b.y; }
     return o;
   });
-  const buf = writePsd({ width: doc.w, height: doc.h, children, canvas: doc.flatten() }, { generateThumbnail: true });
+  const ppi = doc.ppi || 72;
+  const imageResources = { resolutionInfo: { horizontalResolution: ppi, horizontalResolutionUnit: 'PPI', widthUnit: 'Inches', verticalResolution: ppi, verticalResolutionUnit: 'PPI', heightUnit: 'Inches' } };
+  const buf = writePsd({ width: doc.w, height: doc.h, children, canvas: doc.flatten(), imageResources }, { generateThumbnail: true });
   return new Blob([buf], { type: 'image/vnd.adobe.photoshop' });
 }
 export function projectJSON(doc) {
@@ -407,14 +455,16 @@ export const EXPORT_FORMATS = [
 ];
 export async function exportBlob(doc, fmt, o = {}) {
   const scale = o.scale || 1;
+  await loadDocFonts(o.book || [doc]); // 文字のフォントを読み込み終えてから書き出す
+  const ppi = (doc.ppi || 72) * scale;
   const flat = (bg) => {
     const f = doc.flatten(bg);
     if (scale === 1) return f;
     const c = makeCanvas(doc.w * scale, doc.h * scale), g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(f, 0, 0, c.width, c.height); return c;
   };
   switch (fmt) {
-    case 'png': return blob(flat(), 'image/png');
-    case 'jpg': return blob(flat(o.bg || '#ffffff'), 'image/jpeg', o.quality ?? 0.92);
+    case 'png': return withPPI(await blob(flat(), 'image/png'), 'png', ppi);
+    case 'jpg': return withPPI(await blob(flat(o.bg || '#ffffff'), 'image/jpeg', o.quality ?? 0.92), 'jpg', ppi);
     case 'webp': return blob(flat(), 'image/webp', o.quality ?? 0.92);
     case 'gif': return encodeGIF(flat());
     case 'bmp': return encodeBMP(flat(o.bg || '#ffffff'));

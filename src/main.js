@@ -3,7 +3,10 @@ import LOGO_SVG from './logo.svg?raw';
 import { app } from './state.js';
 import { Doc, Layer, makeCanvas, cloneCanvas, BLEND_MODES, alphaBounds, hexToRgb } from './doc.js';
 import { TOOL_LIST, selectedShapes, startFreeTransform, rasterTarget, vectorTarget, maskFromPath, combineSelection } from './tools.js';
-import { shapeBounds, unionBounds, transformShape, booleanOp, importSVGString, fontString } from './vector.js';
+import { shapeBounds, unionBounds, transformShape, booleanOp, importSVGString, fontString, buildPath, drawShape, setFontLoadHook } from './vector.js';
+import { snapPoint, snapValue, snapEnd, drawSnapHits, rulerSteps, pxPerUnit, UNITS, fmtUnit, saveSnap } from './snap.js';
+import { newDocDialog as newDocDialogP, imageSizeDialog as imageSizeDialogP, trimMarksDialog, newGuideDialog, guideLayoutDialog } from './printing.js';
+import { fontButton } from './fontpicker.js';
 import { ADJUSTMENTS, FILTERS, runEffect } from './filters.js';
 import { openDevelop } from './develop.js';
 const AI = () => import('./ai.js'); // モデルは必要になったときに読み込む
@@ -16,6 +19,20 @@ const view = $('#view'), vp = $('#viewport');
 app.viewportEl = vp;
 app.toast = toast;
 app.dpr = window.devicePixelRatio || 1;
+app.units = localStorage.getItem('maxwell.units') || 'px';
+app.showRulers = localStorage.getItem('maxwell.rulers') !== '0';
+app.showGuides = true; app.guidesLocked = false; app.outline = false;
+const RULER = 20; // 定規の幅（画面 px）
+// 同梱フォントの読み込みが終わったら、文字を描き直す
+let fontTimer = 0;
+setFontLoadHook(() => {
+  clearTimeout(fontTimer);
+  fontTimer = setTimeout(() => {
+    for (const d of app.docs) { d.ver++; d.compDirty = true; }
+    app.tool?.syncBox?.(); app.requestRender(); app.refresh?.();
+  }, 30);
+});
+const rulerOn = () => app.showRulers && !!app.doc;
 
 // ======================= 表示（ビューポート） =======================
 let renderQueued = false;
@@ -36,10 +53,11 @@ new ResizeObserver(resizeView).observe(vp);
 function fitView(doc = app.doc) {
   if (!doc) return;
   const r = vp.getBoundingClientRect();
-  const z = Math.min((r.width - 60) / doc.w, (r.height - 60) / doc.h, 1);
+  const R = app.showRulers ? RULER : 0;
+  const z = Math.min((r.width - R - 60) / doc.w, (r.height - R - 60) / doc.h, 1);
   doc.view.zoom = Math.max(0.01, z);
-  doc.view.px = (r.width - doc.w * doc.view.zoom) / 2;
-  doc.view.py = (r.height - doc.h * doc.view.zoom) / 2;
+  doc.view.px = R + (r.width - R - doc.w * doc.view.zoom) / 2;
+  doc.view.py = R + (r.height - R - doc.h * doc.view.zoom) / 2;
   doc.view.fitted = r.width > 120 && r.height > 120; // 画面がまだ小さい（非表示など）ときは、広がったら合わせ直す
   viewChanged();
 }
@@ -76,7 +94,7 @@ function draw() {
   g.fillStyle = checkerPattern(g); g.fillRect(x, y, w, h);
   g.shadowBlur = 0;
   g.imageSmoothingEnabled = v.zoom < 2; g.imageSmoothingQuality = 'high';
-  g.drawImage(doc.comp, x, y, w, h);
+  if (app.outline) drawOutline(g, doc, d); else g.drawImage(doc.comp, x, y, w, h);
   if (app.showGrid) {
     const s = app.gridSize * v.zoom;
     if (s >= 4) {
@@ -104,8 +122,120 @@ function draw() {
     g.restore();
   }
   g.setTransform(d, 0, 0, d, 0, 0);
+  const W = view.width / d, H = view.height / d;
+  drawGuides(g, doc, W, H);
   if (app.float) app.float.overlay(g);
   app.tool?.overlay?.(g);
+  drawSnapHits(g, W, H);
+  if (rulerOn()) drawRulers(g, doc, W, H);
+}
+
+// ---------- アウトライン表示（Ctrl+Y）：塗りを消して線だけで見る ----------
+function drawOutline(g, doc, d) {
+  const v = doc.view;
+  g.save();
+  g.fillStyle = '#fff'; g.fillRect(v.px, v.py, doc.w * v.zoom, doc.h * v.zoom);
+  g.setTransform(v.zoom * d, 0, 0, v.zoom * d, v.px * d, v.py * d);
+  g.lineWidth = 1 / v.zoom; g.strokeStyle = '#000';
+  for (const L of doc.layers) {
+    if (!L.visible) continue;
+    if (L.type === 'vector') {
+      for (const s of L.shapes) {
+        if (s.type === 'path') g.stroke(buildPath(s));
+        else drawShape(g, { ...s, fill: '#000', stroke: null, opacity: 1 });
+      }
+    } else if (L.canvas) {
+      // 画像は「範囲と × 印」だけ
+      const key = doc.ver + ':' + L.id;
+      if (L._olKey !== key) { L._olKey = key; L._olB = alphaBounds(L.canvas); }
+      const b = L._olB; if (!b) continue;
+      g.strokeStyle = '#888'; g.strokeRect(b.x, b.y, b.w, b.h);
+      g.beginPath(); g.moveTo(b.x, b.y); g.lineTo(b.x + b.w, b.y + b.h); g.moveTo(b.x + b.w, b.y); g.lineTo(b.x, b.y + b.h); g.stroke();
+      g.strokeStyle = '#000';
+    }
+  }
+  g.restore();
+}
+
+// ---------- ガイド ----------
+let guideDrag = null, guideHover = null;
+function drawGuides(g, doc, W, H) {
+  if (!app.showGuides) return;
+  const list = guideDrag?.isNew ? [...doc.guides, guideDrag.g] : doc.guides;
+  if (!list.length) return;
+  g.save(); g.lineWidth = 1;
+  for (const gd of list) {
+    const on = gd === guideHover || gd === guideDrag?.g;
+    g.strokeStyle = on ? '#ff3d9a' : app.guidesLocked ? 'rgba(0,200,255,.55)' : '#00c8ff';
+    g.beginPath();
+    if (gd.axis === 'v') { const sx = Math.round(app.toScreen({ x: gd.pos, y: 0 }).x) + .5; g.moveTo(sx, 0); g.lineTo(sx, H); }
+    else { const sy = Math.round(app.toScreen({ x: 0, y: gd.pos }).y) + .5; g.moveTo(0, sy); g.lineTo(W, sy); }
+    g.stroke();
+  }
+  if (guideDrag) {
+    const gd = guideDrag.g, txt = fmtUnit(gd.pos - (gd.axis === 'v' ? origin(doc).x : origin(doc).y));
+    const p = guideDrag.screen;
+    g.font = '11px sans-serif'; const tw = g.measureText(txt).width + 10;
+    g.fillStyle = 'rgba(0,0,0,.75)'; g.fillRect(p.x + 12, p.y + 12, tw, 18); g.fillStyle = '#fff'; g.fillText(txt, p.x + 17, p.y + 25);
+  }
+  g.restore();
+}
+function guideAt(s) {
+  const doc = app.doc; if (!doc || !app.showGuides) return null;
+  let best = null, bd = 4;
+  for (const gd of doc.guides) {
+    const d = gd.axis === 'v' ? Math.abs(app.toScreen({ x: gd.pos, y: 0 }).x - s.x) : Math.abs(app.toScreen({ x: 0, y: gd.pos }).y - s.y);
+    if (d < bd) { bd = d; best = gd; }
+  }
+  return best;
+}
+
+// ---------- 定規 ----------
+function drawRulers(g, doc, W, H) {
+  const v0 = doc.view, o = origin(doc), R = RULER, { major, minor, ppu } = rulerSteps(v0.zoom);
+  const v = { ...v0, px: v0.px + o.x * v0.zoom, py: v0.py + o.y * v0.zoom }; // 原点をずらした見かけの位置
+  const unitPx = pxPerUnit();
+  g.save();
+  g.fillStyle = '#262626'; g.fillRect(0, 0, W, R); g.fillRect(0, 0, R, H);
+  g.strokeStyle = '#6a6a6a'; g.fillStyle = '#a8a8a8'; g.font = '9px sans-serif'; g.lineWidth = 1; g.textBaseline = 'top';
+  const fmt = (n) => +n.toFixed(4) + '';
+  // 横の定規
+  g.beginPath();
+  const u0 = Math.floor((R - v.px) / (ppu) / minor) * minor, u1 = (W - v.px) / ppu;
+  for (let u = u0; u <= u1; u += minor) {
+    const sx = Math.round(v.px + u * ppu) + .5; if (sx < R) continue;
+    const isMaj = Math.abs(u / major - Math.round(u / major)) < 1e-6, half = !isMaj && Math.abs((u / major) * 2 - Math.round((u / major) * 2)) < 1e-6;
+    const len = isMaj ? R : half ? R * 0.45 : R * 0.28;
+    g.moveTo(sx, R - len); g.lineTo(sx, R);
+    if (isMaj) g.fillText(fmt(u), sx + 2, 1);
+  }
+  // 縦の定規
+  const w0 = Math.floor((R - v.py) / ppu / minor) * minor, w1 = (H - v.py) / ppu;
+  for (let u = w0; u <= w1; u += minor) {
+    const sy = Math.round(v.py + u * ppu) + .5; if (sy < R) continue;
+    const isMaj = Math.abs(u / major - Math.round(u / major)) < 1e-6, half = !isMaj && Math.abs((u / major) * 2 - Math.round((u / major) * 2)) < 1e-6;
+    const len = isMaj ? R : half ? R * 0.45 : R * 0.28;
+    g.moveTo(R - len, sy); g.lineTo(R, sy);
+    if (isMaj) { g.save(); g.translate(1, sy + 2); g.rotate(Math.PI / 2); g.fillText(fmt(u), 0, -R + 2); g.restore(); }
+  }
+  g.stroke();
+  g.strokeStyle = '#111'; g.beginPath(); g.moveTo(0, R - .5); g.lineTo(W, R - .5); g.moveTo(R - .5, 0); g.lineTo(R - .5, H); g.stroke();
+  // ドキュメントの範囲を薄く示す
+  g.fillStyle = 'rgba(255,255,255,.06)';
+  g.fillRect(Math.max(R, v0.px), 0, Math.max(0, Math.min(W, v0.px + doc.w * v.zoom) - Math.max(R, v0.px)), R);
+  g.fillRect(0, Math.max(R, v0.py), R, Math.max(0, Math.min(H, v0.py + doc.h * v.zoom) - Math.max(R, v0.py)));
+  // マウス位置
+  if (app.cursorS) {
+    g.strokeStyle = '#ff3d9a'; g.beginPath();
+    if (app.cursorS.x > R) { g.moveTo(Math.round(app.cursorS.x) + .5, 0); g.lineTo(Math.round(app.cursorS.x) + .5, R); }
+    if (app.cursorS.y > R) { g.moveTo(0, Math.round(app.cursorS.y) + .5); g.lineTo(R, Math.round(app.cursorS.y) + .5); }
+    g.stroke();
+  }
+  // 左上の角：単位
+  g.fillStyle = '#1e1e1e'; g.fillRect(0, 0, R, R); g.fillStyle = '#ddd'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = '9px sans-serif';
+  g.fillText(app.units, R / 2, R / 2);
+  g.restore();
+  void unitPx;
 }
 setInterval(() => { if (app.doc?.selection) { antsOffset = (antsOffset + 1) % 8; app.requestRender(); } }, 120);
 
@@ -304,7 +434,8 @@ view.addEventListener('pointerdown', (e) => {
 function beginPointer(e) {
   lastBeginT = performance.now();
   if (document.activeElement && document.activeElement !== document.body && !document.activeElement.classList?.contains('text-editor')) document.activeElement.blur();
-  const p = app.toDoc(e);
+  let p = app.toDoc(e);
+  if (e.button === 0 && !spaceHeld && !app.developing && guideBegin(e, p)) return;
   if (e.button === 1 || spaceHeld || app.tool.id === 'hand' || app.developing) {
     panning = { x: e.clientX, y: e.clientY, px: app.doc.view.px, py: app.doc.view.py }; view.style.cursor = 'grabbing'; return;
   }
@@ -312,14 +443,19 @@ function beginPointer(e) {
   down = true;
   routeFloat = !!app.float;
   if (routeFloat) { app.float.down(p, e); app.requestRender(); return; }
+  if (app.tool.snap) p = snapPoint(p, e);
   app.tool.down?.(p, e);
   app.requestRender();
 }
 view.addEventListener('pointermove', (e) => {
   if (!app.doc) return;
   if (e.pointerType === 'touch' && touchMove(e)) return;
-  const p = app.toDoc(e);
-  $('#st-pos').textContent = `X ${Math.floor(p.x)}  Y ${Math.floor(p.y)}`;
+  let p = app.toDoc(e);
+  const s = localPt(e); app.cursorS = s;
+  const o = origin();
+  $('#st-pos').textContent = app.units === 'px' ? `X ${Math.floor(p.x - o.x)}  Y ${Math.floor(p.y - o.y)}` : `X ${fmtUnit(p.x - o.x)}  Y ${fmtUnit(p.y - o.y)}`;
+  if (guideDrag) { guideMove(e, p, s); return; }
+  if (rulerOn() && (s.x < RULER || s.y < RULER) && !down && !panning) { view.style.cursor = 'default'; app.requestRender(); return; }
   if (panning) {
     app.doc.view.px = panning.px + e.clientX - panning.x; app.doc.view.py = panning.py + e.clientY - panning.y; viewChanged(); return;
   }
@@ -327,27 +463,89 @@ view.addEventListener('pointermove', (e) => {
     if (down) app.float.move(p, e); else view.style.cursor = app.float.cursor(p) || 'default';
     app.requestRender(); return;
   }
+  if (down && app.tool.snap) p = snapPoint(p, e);
   app.tool.move?.(p, e, down);
   if (!down && !spaceHeld) {
     const c = app.tool.cursor;
     view.style.cursor = typeof c === 'function' ? (c.call(app.tool, p) || 'default') : (c || 'default');
+    const gh = guideMovable() ? guideAt(s) : null;
+    if (gh !== guideHover) { guideHover = gh; }
+    if (gh) view.style.cursor = gh.axis === 'v' ? 'col-resize' : 'row-resize';
   }
   app.requestRender();
 });
 const endPointer = (e) => {
   if (!app.doc) return;
   if (e.pointerType === 'touch' && touchUp(e)) return;
+  if (guideDrag) { guideEnd(e); return; }
   if (panning) { panning = null; view.style.cursor = spaceHeld ? 'grab' : (typeof app.tool.cursor === 'string' ? app.tool.cursor : 'default'); return; }
   if (!down) return;
   down = false;
-  const p = app.toDoc(e);
-  if (routeFloat && app.float) { app.float.up(p, e); routeFloat = false; app.requestRender(); return; }
+  let p = app.toDoc(e);
+  if (routeFloat && app.float) { app.float.up(p, e); routeFloat = false; snapEnd(); app.requestRender(); return; }
+  if (app.tool.snap) p = snapPoint(p, e);
   app.tool.up?.(p, e);
+  snapEnd();
   app.refresh(); app.requestRender();
 };
 view.addEventListener('pointerup', endPointer);
 view.addEventListener('pointercancel', endPointer);
-view.addEventListener('pointerleave', () => { if (app.tool) { app.tool.hoverP = null; app.requestRender(); } });
+view.addEventListener('pointerleave', () => { app.cursorS = null; if (app.tool) { app.tool.hoverP = null; app.requestRender(); } });
+
+// ---------- 定規からガイドを引き出す／ガイドを動かす ----------
+function localPt(e) { const r = view.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
+const guideMovable = () => app.showGuides && !app.guidesLocked && ['select', 'direct'].includes(app.tool?.id);
+function guideBegin(e, p) {
+  const s = localPt(e);
+  if (rulerOn() && (s.x < RULER || s.y < RULER)) {
+    if (s.x < RULER && s.y < RULER) { unitsMenu(e); return true; }
+    const axis = s.y < RULER ? 'h' : 'v';
+    app.showGuides = true;
+    guideDrag = { g: { axis, pos: axis === 'h' ? p.y : p.x }, isNew: true, screen: s };
+    app.requestRender(); return true;
+  }
+  if (guideMovable()) {
+    const gd = guideAt(s);
+    if (gd) {
+      app.doc.guides = app.doc.guides.filter(x => x !== gd); // 自分自身に吸着しないよう一旦外す
+      guideDrag = { g: gd, isNew: true, moved: true, orig: gd.pos, screen: s };
+      app.requestRender(); return true;
+    }
+  }
+  return false;
+}
+function guideMove(e, p, s) {
+  const gd = guideDrag.g;
+  let pos = gd.axis === 'v' ? p.x : p.y;
+  // Shift：定規の目盛りに合わせる
+  if (e.shiftKey) { const st = rulerSteps(app.doc.view.zoom).minor * pxPerUnit(); pos = Math.round(pos / st) * st; }
+  else pos = snapValue(gd.axis, pos, e);
+  gd.pos = pos; guideDrag.screen = s;
+  view.style.cursor = gd.axis === 'v' ? 'col-resize' : 'row-resize';
+  app.requestRender();
+}
+function guideEnd(e) {
+  const s = localPt(e), gd = guideDrag.g, doc = app.doc, r = view.getBoundingClientRect();
+  const out = s.x < 0 || s.y < 0 || s.x > r.width || s.y > r.height || (rulerOn() && (gd.axis === 'h' ? s.y < RULER : s.x < RULER));
+  if (!out) doc.guides.push(gd);
+  const label = guideDrag.moved ? (out ? 'ガイドを削除' : 'ガイドを移動') : (out ? null : 'ガイドを追加');
+  guideDrag = null; snapEnd();
+  if (label) app.push(label);
+  app.requestRender();
+}
+function unitsMenu(e) {
+  document.querySelector('.unitmenu')?.remove();
+  const m = el('div', { class: 'unitmenu dropdown', style: { left: e.clientX + 'px', top: e.clientY + 'px' } },
+    ...UNITS.map(([k, l]) => el('div', { class: 'mi' + (k === app.units ? ' on' : ''), onclick: () => { setUnits(k); m.remove(); } }, `${app.units === k ? '✓ ' : '　'}${l}（${k}）`)));
+  document.body.append(m);
+  setTimeout(() => document.addEventListener('pointerdown', function off(ev) { if (!m.contains(ev.target)) { m.remove(); document.removeEventListener('pointerdown', off, true); } }, true), 0);
+}
+app.setUnits = (k) => setUnits(k);
+// 定規の原点：印刷用（仕上がり線あり）は仕上がりの左上、それ以外はカンバスの左上
+const origin = (doc = app.doc) => doc?.trim ? { x: doc.trim.x, y: doc.trim.y } : { x: 0, y: 0 };
+function setUnits(k) { app.units = k; localStorage.setItem('maxwell.units', k); buildMenus(); updateStatus(); renderSnapButton(); app.requestRender(); }
+function toggle(key, store) { app[key] = !app[key]; if (store) localStorage.setItem(store, app[key] ? '1' : '0'); buildMenus(); if (key === 'showRulers' && app.doc) { const d = app.showRulers ? RULER : -RULER; app.doc.view.px += d; app.doc.view.py += d; } app.requestRender(); }
+function toggleSnap(k) { app.snap[k] = !app.snap[k]; saveSnap(); buildMenus(); renderSnapButton(); }
 view.addEventListener('dblclick', () => { if (app.float) app.float.commit(); });
 view.addEventListener('wheel', (e) => {
   if (!app.doc) return;
@@ -400,33 +598,16 @@ async function placeIntoDoc(f) {
   } catch (err) { console.error(err); toast(`読み込めませんでした：${f.name}（${err.message}）`); }
   finally { done(); }
 }
-const PRESETS = [
-  ['custom', 'カスタム'], ['1920x1080', 'フルHD 1920×1080'], ['3840x2160', '4K 3840×2160'], ['1280x720', 'HD 1280×720'],
-  ['2480x3508', 'A4 縦 300dpi'], ['3508x2480', 'A4 横 300dpi'], ['1748x2480', 'A5 縦 300dpi'], ['1181x1748', 'はがき 300dpi'],
-  ['1080x1080', 'Instagram 正方形'], ['1080x1350', 'Instagram 縦'], ['1080x1920', 'ストーリー/縦動画'], ['1500x500', 'X ヘッダー'], ['1200x630', 'OGP 画像'], ['512x512', 'アイコン 512'],
-];
-async function newDocDialog() {
-  const v = await dialog('新規ドキュメント', [
-    { k: 'name', label: '名前', type: 'text', value: '名称未設定' },
-    { k: 'preset', label: 'プリセット', type: 'select', value: 'custom', choices: PRESETS },
-    { k: 'w', label: '幅 (px)', type: 'number', min: 1, max: 30000, value: 1920 },
-    { k: 'h', label: '高さ (px)', type: 'number', min: 1, max: 30000, value: 1080 },
-    { k: 'bg', label: '背景', type: 'select', value: 'white', choices: [['white', '白'], ['transparent', '透明'], ['black', '黒'], ['bgcolor', '背景色']] },
-    { k: 'first', label: '最初のレイヤー', type: 'select', value: 'raster', choices: [['raster', 'ラスター（写真・ペイント）'], ['vector', 'ベクター（図形・文字）']] },
-  ]);
-  if (!v) return;
-  let w = v.w, h = v.h;
-  if (v.preset !== 'custom') [w, h] = v.preset.split('x').map(Number);
-  newDoc(w, h, v.bg, v.name, v.first);
-}
-function newDoc(w, h, bg = 'white', name = '名称未設定', first = 'raster') {
+function newDoc(w, h, bg = 'white', name = '名称未設定', first = 'raster', setup = null) {
   const doc = new Doc(w, h, name);
   const bgL = new Layer(doc, 'raster', { name: '背景' });
   if (bg !== 'transparent') { const g = bgL.canvas.getContext('2d'); g.fillStyle = bg === 'white' ? '#fff' : bg === 'black' ? '#000' : app.bg; g.fillRect(0, 0, w, h); }
   doc.layers.push(bgL);
   const L = new Layer(doc, first, { name: first === 'vector' ? 'ベクター 1' : 'レイヤー 1' });
   doc.layers.push(L); doc.activeId = L.id;
+  setup?.(doc);
   addDoc(doc);
+  return doc;
 }
 async function saveDoc(as = false) {
   const doc = app.doc; if (!doc) return;
@@ -582,16 +763,12 @@ async function strokeSelDialog() {
 }
 
 // ======================= イメージ =======================
-async function imageSizeDialog() {
+function resampleDoc(w, h, ppi) {
   const doc = app.doc;
-  const v = await dialog('画像解像度', [
-    { k: 'w', label: '幅 (px)', type: 'number', min: 1, max: 30000, value: doc.w },
-    { k: 'h', label: '高さ (px)', type: 'number', min: 1, max: 30000, value: doc.h },
-    { k: 'keep', label: '縦横比を固定（幅を基準）', type: 'check', value: true },
-  ]);
-  if (!v) return;
-  commitPending();
-  const w = Math.round(v.w), h = Math.round(v.keep ? v.w * doc.h / doc.w : v.h), sx = w / doc.w, sy = h / doc.h;
+  if (ppi) doc.ppi = ppi;
+  const sx = w / doc.w, sy = h / doc.h;
+  doc.guides = doc.guides.map(g => ({ ...g, pos: g.pos * (g.axis === 'v' ? sx : sy) }));
+  if (doc.trim) doc.trim = { x: doc.trim.x * sx, y: doc.trim.y * sy, w: doc.trim.w * sx, h: doc.trim.h * sy, bleed: doc.trim.bleed * sx };
   for (const L of doc.layers) {
     for (const key of ['canvas', 'mask']) {
       if (!L[key]) continue;
@@ -878,9 +1055,11 @@ async function transformDialog() {
 // ======================= メニュー =======================
 const ADJ_KEYS = { brightness: '', levels: 'Ctrl+L', curves: 'Ctrl+M', exposure: '', hsl: 'Ctrl+U', vibrance: '', colorBalance: 'Ctrl+B', bw: 'Ctrl+Alt+Shift+B', photoFilter: '', threshold: '', posterize: '', invert: 'Ctrl+I', desaturate: 'Ctrl+Shift+U', autoTone: 'Ctrl+Shift+L' };
 const need = (fn) => () => { if (!app.doc) { toast('ドキュメントを開いてください'); return; } fn(); };
-const MENUS = [
+let MENUS = [];
+const ck = (on, label) => (on ? '✓ ' : '　 ') + label;
+const menuDefs = () => [
   ['ファイル', [
-    ['新規…', 'Ctrl+N', newDocDialog],
+    ['新規…', 'Ctrl+N', () => newDocDialogP(newDoc)],
     ['デザイン自動作成（チラシ・説明書）…', 'Ctrl+Alt+N', async () => (await DESIGN()).openDesignWizard()],
     ['テンプレートから新規…', 'Ctrl+Shift+T', async () => (await DESIGN()).openTemplates()], ['開く…', 'Ctrl+O', async () => { for (const f of await pickFiles(OPEN_ACCEPT)) await openFile(f); }],
     ['配置（レイヤーとして読み込み）…', 'Ctrl+Shift+P', need(async () => { for (const f of await pickFiles(OPEN_ACCEPT)) await placeIntoDoc(f); })],
@@ -905,7 +1084,7 @@ const MENUS = [
     ['自動補正（ワンタッチ）', 'Ctrl+Shift+B', need(() => openDevelop({ autoApply: true }))],
     '-',
     ['色調補正', Object.entries(ADJUSTMENTS).map(([k, d]) => [d.name + (d.fields ? '…' : ''), ADJ_KEYS[k] || '', need(() => runEffect(d))])],
-    '-', ['画像解像度…', 'Ctrl+Alt+I', need(imageSizeDialog)], ['カンバスサイズ…', 'Ctrl+Alt+C', need(canvasSizeDialog)],
+    '-', ['画像解像度（サイズ・ppi）…', 'Ctrl+Alt+I', need(() => { commitPending(); imageSizeDialogP(app.doc, resampleDoc); })], ['カンバスサイズ…', 'Ctrl+Alt+C', need(canvasSizeDialog)],
     ['画像の回転', [
       ['90° 時計回り', '', need(() => transformCanvas('cw'))], ['90° 反時計回り', '', need(() => transformCanvas('ccw'))], ['180°', '', need(() => transformCanvas('r180'))],
       ['カンバスを左右反転', '', need(() => transformCanvas('fh'))], ['カンバスを上下反転', '', need(() => transformCanvas('fv'))],
@@ -951,12 +1130,30 @@ const MENUS = [
     ]],
     ['複合パスを作成', 'Ctrl+8', need(() => compound(true))], ['複合パスを解除', 'Ctrl+Alt+Shift+8', need(() => compound(false))],
     ['線のアウトライン', '', need(outlineStroke)],
+    '-', ['トンボ（トリムマーク）を作成…', 'Ctrl+Alt+Shift+M', need(() => { commitPending(); const sh = app.doc.active?.type === 'vector' ? selectedShapes() : []; trimMarksDialog(app.doc, { selBounds: sh.length ? unionBounds(sh.map(shapeBounds)) : null, resizeDoc }); })],
   ]],
   ['フィルター', Object.values(FILTERS).map(d => [d.name + (d.fields ? '…' : ''), '', need(() => runEffect(d))])],
   ['表示', [
     ['ズームイン', 'Ctrl+=', need(() => setZoom(app.doc.view.zoom * 1.25))], ['ズームアウト', 'Ctrl+-', need(() => setZoom(app.doc.view.zoom / 1.25))],
     ['画面サイズに合わせる', 'Ctrl+0', need(() => fitView())], ['100%', 'Ctrl+1', need(() => setZoom(1))],
-    '-', ['グリッド', "Ctrl+'", () => { app.showGrid = !app.showGrid; app.requestRender(); }],
+    '-', [ck(app.outline, 'アウトライン表示（線だけで見る）'), 'Ctrl+Y', need(() => toggle('outline'))],
+    '-', [ck(app.showRulers, '定規'), 'Ctrl+R', () => toggle('showRulers', 'maxwell.rulers')],
+    ['定規の単位', UNITS.map(([k, l]) => [ck(app.units === k, `${l}（${k}）`), '', () => setUnits(k)])],
+    '-', [ck(app.showGuides, 'ガイドを表示'), 'Ctrl+;', () => toggle('showGuides')],
+    [ck(app.guidesLocked, 'ガイドをロック'), 'Ctrl+Alt+;', () => toggle('guidesLocked')],
+    ['新規ガイド（数値で）…', '', need(() => newGuideDialog(app.doc))],
+    ['ガイドレイアウト（段組み）…', '', need(() => guideLayoutDialog(app.doc))],
+    ['ガイドを消去', '', need(() => { if (app.doc.guides.length) { app.doc.guides = []; app.push('ガイドを消去'); app.requestRender(); } })],
+    '-', [ck(app.snap.on, 'スナップ（ドラッグ中は Ctrl で一時解除）'), '', () => toggleSnap('on')],
+    ['スナップ先', [
+      [ck(app.snap.guides, 'ガイド'), '', () => toggleSnap('guides')],
+      [ck(app.snap.doc, 'ドキュメントの端と中心'), '', () => toggleSnap('doc')],
+      [ck(app.snap.objects, '他の図形・画像の端と中心・アンカー'), '', () => toggleSnap('objects')],
+      [ck(app.snap.grid, 'グリッド（表示中のとき）'), '', () => toggleSnap('grid')],
+      [ck(app.snap.ticks, '定規の目盛り'), '', () => toggleSnap('ticks')],
+      [ck(app.snap.pixel, 'ピクセル（整数の位置）'), '', () => toggleSnap('pixel')],
+    ]],
+    '-', [ck(app.showGrid, 'グリッド'), "Ctrl+'", () => toggle('showGrid')],
     ['グリッド間隔…', '', async () => { const v = await dialog('グリッド', [{ k: 's', label: '間隔 (px)', type: 'number', min: 2, max: 1000, value: app.gridSize }]); if (v) { app.gridSize = v.s; app.requestRender(); } }],
   ]],
   ['ヘルプ', [['キーボードショートカット', 'F1', showShortcuts], ['Maxwell について', '', showAbout]]],
@@ -988,6 +1185,7 @@ function buildMenus() {
     }
     return dd;
   };
+  MENUS = menuDefs(); SHORTCUTS.clear();
   for (const [name, items] of MENUS) {
     const m = el('div', { class: 'menu' }, name, buildList(items));
     m.onclick = (e) => { e.stopPropagation(); const open = m.classList.contains('open'); closeMenus(); if (!open) m.classList.add('open'); };
@@ -1008,7 +1206,7 @@ function showAbout() {
     '書き出し：PSD / PDF / SVG / PNG / JPEG / WebP / GIF / BMP / TIFF / ICO / .mxw',
     'ファイル形式の名称は互換性の説明のためのもので、各社の商標です。本アプリは Adobe Inc. ほか各社とは関係ありません。',
     '',
-    '使用しているオープンソース：ag-psd（MIT）、PDF.js（Apache-2.0）、jsPDF（MIT）、svg2pdf.js（MIT）、UTIF.js（MIT）、gifenc（MIT）、Paper.js（MIT）、MediaPipe Tasks Vision とそのモデル DeepLab v3・Selfie Multiclass・Interactive Segmenter（Google、Apache-2.0）',
+    '使用しているオープンソース：ag-psd（MIT）、PDF.js（Apache-2.0）、jsPDF（MIT）、svg2pdf.js（MIT）、UTIF.js（MIT）、gifenc（MIT）、Paper.js（MIT）、MediaPipe Tasks Vision とそのモデル DeepLab v3・Selfie Multiclass・Interactive Segmenter（Google、Apache-2.0）。同梱フォントは Google Fonts 収録の書体（SIL Open Font License 1.1）',
   ].join('\n') }], { cancel: null });
 }
 function showShortcuts() {
@@ -1030,6 +1228,7 @@ function keyName(e) {
   let k = e.key;
   if (e.code.startsWith('Key')) k = e.code.slice(3);
   else if (e.code.startsWith('Digit')) k = e.code.slice(5);
+  else if (k === ';' && !e.shiftKey) k = ';'; // ガイド表示（Ctrl+;）
   else k = { '{': '[', '}': ']', '+': '=', ';': '=', '_': '-', '"': "'", '*': '8', '(': '9', '「': '[', '」': ']' }[k] || k;
   if (k === 'Del') k = 'Delete';
   if (k.length === 1) k = k.toUpperCase();
@@ -1082,13 +1281,16 @@ function renderTabs() {
   vp.querySelector('.empty-hint')?.remove();
   if (!app.docs.length) {
     vp.append(el('div', { class: 'empty-hint' }, 'ドキュメントがありません',
-      el('div', { class: 'row' }, el('button', { class: 'primary', onclick: newDocDialog }, '新規作成'), el('button', { onclick: () => SHORTCUTS.get('Ctrl+O')() }, '開く…')),
+      el('div', { class: 'row' }, el('button', { class: 'primary', onclick: () => newDocDialogP(newDoc) }, '新規作成'), el('button', { onclick: () => SHORTCUTS.get('Ctrl+O')() }, '開く…')),
       el('div', {}, 'ファイルをここにドラッグ＆ドロップしても開けます')));
   }
 }
 function updateStatus() {
   const doc = app.doc;
-  $('#st-doc').textContent = doc ? `${doc.w} × ${doc.h} px` : '';
+  if (doc) {
+    const mm = (px) => (px / doc.ppi * 25.4).toFixed(1);
+    $('#st-doc').textContent = `${doc.w} × ${doc.h} px（${mm(doc.w)} × ${mm(doc.h)} mm・${doc.ppi} ppi）`;
+  } else $('#st-doc').textContent = '';
   const z = $('#st-zoom'); if (doc && document.activeElement !== z) z.value = Math.round(doc.view.zoom * 100);
   renderTabsLight();
 }
@@ -1096,7 +1298,21 @@ let tabTimer; function renderTabsLight() { clearTimeout(tabTimer); tabTimer = se
 function buildStatus() {
   const z = el('input', { type: 'number', id: 'st-zoom', min: 1, max: 6400 });
   z.onchange = () => app.doc && setZoom(+z.value / 100);
-  $('#status').append(el('span', {}, 'ズーム ', z, ' %'), el('span', { id: 'st-doc' }), el('span', { id: 'st-pos' }), el('span', { id: 'st-hint', style: { marginLeft: 'auto' } }, 'F1：ショートカット一覧'));
+  const snapBtn = el('button', { id: 'st-snap', class: 'stbtn', title: 'スナップ（クリックで切り替え・右クリックで吸着先を選ぶ）', onclick: () => toggleSnap('on') });
+  snapBtn.oncontextmenu = (e) => { e.preventDefault(); snapMenu(e); };
+  const unitSel = el('select', { id: 'st-unit', title: '定規・座標の単位' }, ...UNITS.map(([k, l]) => el('option', { value: k }, k)));
+  unitSel.value = app.units; unitSel.onchange = () => setUnits(unitSel.value);
+  $('#status').append(el('span', {}, 'ズーム ', z, ' %'), el('span', { id: 'st-doc' }), el('span', { id: 'st-pos' }), el('span', { style: { marginLeft: 'auto', display: 'flex', gap: '8px', alignItems: 'center' } }, unitSel, snapBtn, el('span', { id: 'st-hint' }, 'F1：ショートカット一覧')));
+  renderSnapButton();
+}
+function renderSnapButton() { const b = $('#st-snap'); if (b) { b.textContent = app.snap.on ? '🧲 スナップ ON' : '🧲 スナップ OFF'; b.classList.toggle('on', app.snap.on); } const u = $('#st-unit'); if (u) u.value = app.units; }
+function snapMenu(e) {
+  document.querySelector('.unitmenu')?.remove();
+  const items = [['guides', 'ガイド'], ['doc', 'ドキュメントの端と中心'], ['objects', '他の図形・画像'], ['grid', 'グリッド'], ['ticks', '定規の目盛り'], ['pixel', 'ピクセル']];
+  const m = el('div', { class: 'unitmenu dropdown', style: { left: e.clientX + 'px', bottom: (innerHeight - e.clientY + 6) + 'px', top: 'auto' } },
+    ...items.map(([k, l]) => el('div', { class: 'mi', onclick: () => { toggleSnap(k); m.remove(); } }, (app.snap[k] ? '✓ ' : '　 ') + l)));
+  document.body.append(m);
+  setTimeout(() => document.addEventListener('pointerdown', function off(ev) { if (!m.contains(ev.target)) { m.remove(); document.removeEventListener('pointerdown', off, true); } }, true), 0);
 }
 
 // ======================= パネル =======================
@@ -1163,9 +1379,10 @@ function renderPanels() {
     if (texts.length) {
       const t0 = texts[0];
       const setT = (fn) => { texts.forEach(fn); doc.markDirty(); app.push('文字'); app.requestRender(); };
-      const fonts = ['sans-serif', 'serif', 'monospace', 'Yu Gothic', 'Yu Mincho', 'Meiryo', 'BIZ UDPGothic', 'Hiragino Sans', 'Noto Sans JP', 'Arial', 'Helvetica', 'Times New Roman', 'Georgia', 'Verdana', 'Impact', 'Courier New'];
-      const ff = el('input', { type: 'text', value: t0.font, list: 'fontlist', style: { width: '130px' } });
-      ff.onchange = () => setT(s => { s.font = ff.value; });
+      // フォント：見本を見ながら選ぶ（マウスを乗せると選択中の文字にその場で反映）
+      const orig = texts.map(s => s.font);
+      const preview = (f) => { texts.forEach((s, i) => { s.font = f || orig[i]; }); doc.ver++; doc.compDirty = true; app.tool?.syncBox?.(); app.requestRender(); };
+      const ff = fontButton(t0.font, { sample: t0.text, weight: t0.weight, width: '170px', onPreview: preview, onPick: (f) => { app.font.font = f; setT(s => { s.font = f; }); app.refresh(); } });
       const fs = el('input', { type: 'number', min: 1, max: 2000, value: Math.round(t0.size * 10) / 10 });
       fs.onchange = () => setT(s => { s.size = +fs.value; });
       const fw = el('select', {}, ...[['normal', '標準'], ['bold', '太字'], ['300', '細'], ['900', '極太']].map(([v, l]) => el('option', { value: v, selected: String(t0.weight) === v }, l)));
@@ -1174,14 +1391,16 @@ function renderPanels() {
       const al = el('select', {}, ...[['left', '左揃え'], ['center', '中央'], ['right', '右揃え']].map(([v, l]) => el('option', { value: v, selected: t0.align === v }, l)));
       al.onchange = () => setT(s => { s.align = al.value; });
       const lh = el('input', { type: 'number', min: 0.5, max: 5, step: 0.05, value: t0.lh }); lh.onchange = () => setT(s => { s.lh = +lh.value; });
-      props.push(el('datalist', { id: 'fontlist' }, ...fonts.map(f => el('option', { value: f }))));
+      const ls = el('input', { type: 'number', min: -0.5, max: 2, step: 0.01, value: t0.ls || 0, title: '文字の大きさに対する割合（0.1 = 1 割あける）' }); ls.onchange = () => setT(s => { s.ls = +ls.value; });
+      const bw = el('input', { type: 'number', min: 0, max: 30000, step: 1, value: Math.round(t0.boxW || 0), title: '0 なら折り返さない' }); bw.onchange = () => setT(s => { s.boxW = Math.max(0, +bw.value) || 0; });
       props.push(el('div', { class: 'row' }, el('span', { class: 'lbl' }, 'フォント'), ff, fs, 'px'));
       props.push(el('div', { class: 'row' }, el('span', { class: 'lbl' }, ''), fw, el('label', {}, it, '斜体'), al, el('span', {}, '行間'), lh));
+      props.push(el('div', { class: 'row' }, el('span', { class: 'lbl' }, ''), el('span', {}, '字間'), ls, el('span', {}, '折り返し幅'), bw, 'px'));
       Object.assign(app.font, { font: t0.font, size: t0.size, weight: t0.weight, italic: t0.italic, align: t0.align });
       void fontString;
     }
   } else if (app.tool?.id === 'text') {
-    const ff = el('input', { type: 'text', value: app.font.font, style: { width: '130px' } }); ff.onchange = () => { app.font.font = ff.value; };
+    const ff = fontButton(app.font.font, { width: '170px', onPick: (f) => { app.font.font = f; app.refresh(); } });
     const fs = el('input', { type: 'number', value: app.font.size }); fs.onchange = () => { app.font.size = +fs.value; };
     props.push(el('div', { class: 'row' }, el('span', { class: 'lbl' }, '新規文字'), ff, fs, 'px'));
   } else {

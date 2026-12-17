@@ -1,9 +1,10 @@
 // ツール群
 import { app, vStyle } from './state.js';
 import { makeCanvas, cloneCanvas, pool, alphaBounds, hexToRgb } from './doc.js';
+import { snapPoint, snapRect } from './snap.js';
 import {
   rectShape, ellipseShape, polygonShape, starShape, lineShape, textShape, pathShape, hitShape, shapeBounds,
-  unionBounds, transformShape, nearestOnPath, splitAt, simplifyPoints, textMetrics, buildPath,
+  unionBounds, transformShape, nearestOnPath, splitAt, simplifyPoints, textMetrics, buildPath, fontString,
 } from './vector.js';
 
 const D = () => app.doc;
@@ -124,12 +125,17 @@ export class TransformBox {
       let dx = p.x - p0.x, dy = p.y - p0.y;
       if (e.shiftKey) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }
       t.tx = t0.tx + dx; t.ty = t0.ty + dy;
+      // 端・中心を、ガイドや他の図形・ドキュメントの端にそろえる
+      const s = snapRect(this.bounds(), e);
+      if (!e.shiftKey || dx) t.tx += s.dx;
+      if (!e.shiftKey || dy) t.ty += s.dy;
     } else if (h.kind === 'rotate') {
       const C = { x: c.x + t0.tx, y: c.y + t0.ty };
       let a = t0.rot + Math.atan2(p.y - C.y, p.x - C.x) - Math.atan2(p0.y - C.y, p0.x - C.x);
       if (e.shiftKey) a = Math.round(a / (Math.PI / 12)) * (Math.PI / 12);
       t.rot = a;
     } else {
+      if (!t0.rot) p = snapPoint(p, e);
       const C = { x: c.x + t0.tx, y: c.y + t0.ty }, R = t0.rot;
       const vx = p.x - C.x, vy = p.y - C.y, cs = Math.cos(-R), sn = Math.sin(-R);
       const q = { x: vx * cs - vy * sn, y: vx * sn + vy * cs };
@@ -153,6 +159,12 @@ export class TransformBox {
     }
   }
   end() { this.drag = null; }
+  // 変形後の外接矩形
+  bounds() {
+    const P = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => this.handlePos(x, y));
+    const xs = P.map(q => q.x), ys = P.map(q => q.y), x = Math.min(...xs), y = Math.min(...ys);
+    return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+  }
   draw(g) {
     const pts = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => app.toScreen(this.handlePos(x, y)));
     g.save();
@@ -380,6 +392,7 @@ function brushTool(id, name, key, kind, icon) {
 // ---------- 選択ツール (V) ----------
 const selectTool = {
   id: 'select', name: '選択・移動', key: 'V', icon: '➤',
+  snapExclude() { return { ids: new Set(app.doc.selShapes) }; },
   options: [{ k: 'hint', type: 'note', label: 'ベクター：クリックで選択／Shiftで追加／ハンドルで拡大縮小・回転　ラスター：ドラッグで移動（選択範囲があればその部分）' }],
   activate() { this.syncBox(); },
   syncBox() {
@@ -520,7 +533,8 @@ function anchorsOf(L) {
 }
 const akey = (a) => `${a.s.id}:${a.si}:${a.i}`;
 const directTool = {
-  id: 'direct', name: 'ダイレクト選択', key: 'A', icon: '⌖',
+  id: 'direct', name: 'ダイレクト選択', key: 'A', icon: '⌖', snap: true,
+  snapExclude() { return { ids: new Set(app.doc.selShapes) }; },
   options: [{ k: 'hint', type: 'note', label: 'アンカー/ハンドルをドラッグ（Altでハンドルを独立）。Deleteでアンカー削除。ドラッグで範囲選択' }],
   sel: new Set(),
   activate() { this.sel = new Set(); },
@@ -643,7 +657,7 @@ function drawAnchors(g, L, doc, sel) {
 
 // ---------- ペン (P) ----------
 const penTool = {
-  id: 'pen', name: 'ペン', key: 'P', icon: '✒',
+  id: 'pen', name: 'ペン', key: 'P', icon: '✒', snap: true,
   options: [{ k: 'hint', type: 'note', label: 'クリックで直線、ドラッグで曲線。始点クリックで閉じる／Enterで終了。選択中パス上をクリックでアンカー追加、アンカーをクリックで削除、Alt+クリックで角⇔スムーズ' }],
   cursor: 'crosshair',
   down(p, e) {
@@ -745,7 +759,7 @@ const vpencilTool = {
 
 // ---------- 図形 (U) ----------
 const shapeTool = {
-  id: 'shape', name: '図形', key: 'U', icon: '▭', cursor: 'crosshair',
+  id: 'shape', name: '図形', key: 'U', icon: '▭', cursor: 'crosshair', snap: true,
   options: [
     { k: 'kind', label: '形', type: 'select', value: 'rect', choices: [['rect', '長方形'], ['rrect', '角丸長方形'], ['ellipse', '楕円'], ['polygon', '多角形'], ['star', 'スター'], ['line', '直線']] },
     { k: 'radius', label: '角丸', type: 'number', min: 0, max: 1000, value: 16 },
@@ -800,7 +814,7 @@ function fitShape(s, x, y, w, h) {
 
 // ---------- テキスト (T) ----------
 const textTool = {
-  id: 'text', name: '文字', key: 'T', icon: 'T', cursor: 'text',
+  id: 'text', name: '文字', key: 'T', icon: 'T', cursor: 'text', snap: true,
   options: [{ k: 'hint', type: 'note', label: 'クリックで文字入力。既存の文字をクリックで再編集。Esc で確定。フォント等は右の「プロパティ」で' }],
   down(p) {
     const doc = D();
@@ -830,7 +844,7 @@ const textTool = {
     const place = () => {
       const z = doc.view.zoom, q = app.toScreen({ x: s.x, y: s.y }), m = textMetrics({ ...s, text: ta.value || ' ' });
       Object.assign(ta.style, {
-        left: q.x + 'px', top: q.y + 'px', font: `${s.italic ? 'italic ' : ''}${s.weight} ${s.size * z}px ${s.font}`,
+        left: q.x + 'px', top: q.y + 'px', font: fontString(s, z),
         lineHeight: s.lh, color: s.fill || '#000', textAlign: s.align, transform: `rotate(${s.rot || 0}rad)`,
         width: (s.boxW ? s.boxW * z + 4 : Math.max(m.w * z + s.size * z, 40)) + 'px', height: (m.h * z + 8) + 'px',
         letterSpacing: (s.ls || 0) * s.size * z + 'px', whiteSpace: s.boxW ? 'pre-wrap' : 'pre', overflowWrap: s.boxW ? 'anywhere' : 'normal',
@@ -859,7 +873,7 @@ const textTool = {
 
 // ---------- 選択範囲ツール ----------
 const marqueeTool = {
-  id: 'marquee', name: '選択範囲（長方形/楕円）', key: 'M', icon: '⬚', cursor: 'crosshair',
+  id: 'marquee', name: '選択範囲（長方形/楕円）', key: 'M', icon: '⬚', cursor: 'crosshair', snap: true,
   options: [
     { k: 'shape', label: '形', type: 'select', value: 'rect', choices: [['rect', '長方形'], ['ellipse', '楕円']] },
     { k: 'mode', label: 'モード', type: 'select', value: 'new', choices: [['new', '新規'], ['add', '追加'], ['sub', '削除'], ['intersect', '共通']] },
@@ -1001,7 +1015,7 @@ export function gradientCanvas(doc, a, b, o) {
   return c;
 }
 const gradientTool = {
-  id: 'gradient', name: 'グラデーション', key: 'G', icon: '▤', cursor: 'crosshair',
+  id: 'gradient', name: 'グラデーション', key: 'G', icon: '▤', cursor: 'crosshair', snap: true,
   options: [
     { k: 'type', label: '形', type: 'select', value: 'linear', choices: [['linear', '線形'], ['radial', '円形']] },
     { k: 'toTransparent', label: '描画色→透明', type: 'check', value: false },
@@ -1062,7 +1076,7 @@ const eyedropTool = {
 
 // ---------- 切り抜き ----------
 const cropTool = {
-  id: 'crop', name: '切り抜き', key: 'C', icon: '⌗', cursor: 'crosshair',
+  id: 'crop', name: '切り抜き', key: 'C', icon: '⌗', cursor: 'crosshair', snap: true,
   options: [{ k: 'hint', type: 'note', label: 'ドラッグで範囲を指定し Enter（またはダブルクリック）で確定、Esc で取消' }],
   down(p, e) {
     if (e.detail >= 2 && this.r) { this.apply(); return; }

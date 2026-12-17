@@ -78,6 +78,8 @@ export class Doc {
     this.fileHandle = null;
     this.hideShapeId = null; // テキスト編集中に隠す図形
     this.bookId = null; this.page = 0; // 複数ページ（説明書など）
+    this.ppi = 72;      // 解像度（1 インチあたりのピクセル数）。印刷サイズの計算に使う
+    this.guides = [];   // ガイド { axis: 'v'|'h', pos }（ドキュメント座標）
   }
   get active() { return this.layers.find(l => l.id === this.activeId) || this.layers[this.layers.length - 1] || null; }
   layerById(id) { return this.layers.find(l => l.id === id); }
@@ -213,7 +215,7 @@ export class Doc {
   snapshot() {
     for (const L of this.layers) { L._shared = true; L._maskShared = true; }
     return {
-      w: this.w, h: this.h, activeId: this.activeId, selection: this.selection,
+      w: this.w, h: this.h, activeId: this.activeId, selection: this.selection, ppi: this.ppi, guides: this.guides.map(g => ({ ...g })),
       layers: this.layers.map(L => ({
         id: L.id, type: L.type, name: L.name, visible: L.visible, opacity: L.opacity, blend: L.blend,
         locked: L.locked, canvas: L.canvas, mask: L.mask, maskEnabled: L.maskEnabled,
@@ -226,6 +228,8 @@ export class Doc {
   restore(s) {
     if (this.w !== s.w || this.h !== s.h) this.view.fitted = false;
     this.w = s.w; this.h = s.h;
+    if (s.ppi) this.ppi = s.ppi;
+    if (s.guides) this.guides = s.guides.map(g => ({ ...g }));
     if (this.comp.width !== s.w || this.comp.height !== s.h) this.comp = makeCanvas(s.w, s.h);
     this.layers = s.layers.map(o => {
       const L = new Layer(this, o.type, {

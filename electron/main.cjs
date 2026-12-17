@@ -8,7 +8,7 @@ const { pathToFileURL } = require('url');
 
 const DIST = path.join(__dirname, '..', 'dist');
 protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }]);
-const MIME = { '.wasm': 'application/wasm', '.js': 'text/javascript', '.mjs': 'text/javascript', '.webmanifest': 'application/manifest+json' };
+const MIME = { '.woff2': 'font/woff2', '.woff': 'font/woff', '.wasm': 'application/wasm', '.js': 'text/javascript', '.mjs': 'text/javascript', '.webmanifest': 'application/manifest+json' };
 
 // 引数で渡されたファイル（関連付けからの起動）
 const OPENABLE = /\.(mxw|duo|psd|psb|svg|ai|pdf|png|jpe?g|jfif|webp|gif|bmp|ico|avif|tiff?)$/i;

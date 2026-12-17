@@ -13,7 +13,8 @@ function precacheList() {
       const files = [];
       const walk = (d) => { for (const f of fs.readdirSync(d)) { const p = path.join(d, f); if (fs.statSync(p).isDirectory()) walk(p); else files.push(path.relative(outDir, p).replace(/\\/g, '/')); } };
       walk(outDir);
-      const list = files.filter(f => !/^(sw\.js|precache\.json)$/.test(f) && !/\.map$/.test(f));
+      // フォント（fonts/）と大きな AI モデルは、使うときに取りに行く（sw.js がそのとき保存する）
+      const list = files.filter(f => !/^(sw\.js|precache\.json)$/.test(f) && !/\.map$/.test(f) && !/^(fonts|test-assets)\//.test(f));
       fs.writeFileSync(path.join(outDir, 'precache.json'), JSON.stringify({ version: Date.now(), files: list }));
     },
   };
